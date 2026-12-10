@@ -1,0 +1,526 @@
+package com.jeyemz.typefx;
+
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.Spannable;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.InputType;
+import android.text.Layout;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.Random;
+import java.util.WeakHashMap;
+
+
+/** Per-TextView (editable) animation state + drawing. */
+final class TextFx {
+    private TextFx() {}
+
+    private static final WeakHashMap<TextView, State> STATES = new WeakHashMap<>();
+    private static final Random RND = new Random();
+
+    private static final class Anim {
+        final int index;
+        final long start;
+        Object span;   // hides the real glyph while the animated copy is drawn
+        Anim(int index, long start) { this.index = index; this.start = start; }
+    }
+
+    private static final class Particle {
+        float x, y, vx, vy, size;
+        long born;
+        int life;
+    }
+
+    private static final class State {
+        final ArrayList<Anim> anims = new ArrayList<>();
+        final ArrayList<Particle> particles = new ArrayList<>();
+        final ArrayList<Integer> bursts = new ArrayList<>();
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF rect = new RectF();
+        // smooth caret
+        float lastCaretX = Float.NaN;   // caret x as last displayed
+        float caretFrom = Float.NaN;
+        long caretStart = 0;
+        Drawable caretDrawable;
+        boolean caretLookedUp;
+        int accent;
+        boolean accentLookedUp;
+        // where the app really draws its text (relative to the canvas at onDraw entry)
+        float realDx, realDy;
+        boolean haveReal;
+        boolean cursorHidden;
+        int tgField = -1;   // -1 unknown, 0 no, 1 Telegram-style field
+        boolean loggedChange;
+    }
+
+    // ---------------------------------------------------------------- hooks
+
+    // ---- measuring where the app really draws the text (custom fields shift the canvas)
+    private static TextView curTv;
+    private static float entryTx, entryTy;
+    private static final Matrix MAT = new Matrix();
+    private static final float[] MV = new float[9];
+
+    @SuppressWarnings("deprecation")
+    private static boolean readTrans(Canvas c, float[] out) {
+        try {
+            c.getMatrix(MAT);
+            MAT.getValues(MV);
+            out[0] = MV[Matrix.MTRANS_X];
+            out[1] = MV[Matrix.MTRANS_Y];
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static final float[] TMP = new float[2];
+
+    private static int dbgCount;
+
+    /** Temporary: logs every Layout draw seen, to find out who draws Telegram's text. */
+    static void dbg(String what, Layout l, Canvas c, int tvDepth, int composeDepth) {
+        if (!Config.DEBUG_LOG || dbgCount > 40) return;
+        if (curTv == null && tvDepth == 0) return;       // only while an editor is drawing
+        dbgCount++;
+        float ty = readTrans(c, TMP) ? TMP[1] : Float.NaN;
+        TextView tv = curTv;
+        Xp.log("dbg " + what + " tvDepth=" + tvDepth + " cDepth=" + composeDepth
+                + " cur=" + (tv != null ? tv.getClass().getName() : "null")
+                + " sameLayout=" + (tv != null && tv.getLayout() == l)
+                + " layoutCls=" + l.getClass().getSimpleName()
+                + " len=" + (l.getText() == null ? -1 : l.getText().length())
+                + " ty=" + ty + " entryTy=" + entryTy);
+    }
+
+    /** Called when the text layout of the field being drawn is drawn: remembers its real offset. */
+    static void noteLayoutDraw(Layout l, Canvas c) {
+        TextView tv = curTv;
+        if (tv == null) return;
+        CharSequence lt = l.getText();
+        CharSequence vt = tv.getText();
+        if (tv.getLayout() != l && lt != vt && !(lt != null && vt != null && lt.length() == vt.length()
+                && lt.toString().equals(vt.toString()))) return;
+        State st = STATES.get(tv);
+        if (st == null || !readTrans(c, TMP)) return;
+        st.realDx = TMP[0] - entryTx;
+        st.realDy = TMP[1] - entryTy;
+        st.haveReal = true;
+    }
+
+    /** Any TextView that is currently acting as a text editor (EditText or custom editable). */
+    static boolean isEditor(Object o) {
+        if (!(o instanceof TextView)) return false;
+        if (o instanceof EditText) return true;
+        try {
+            return ((TextView) o).onCheckIsTextEditor();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Housekeeping before the field draws. Nothing is clipped or saved on the canvas any more
+     * (that made some apps, like Telegram, draw their text too low); real glyphs are hidden
+     * with a transparent span instead.
+     *
+     * @return always false (kept so callers do not change)
+     */
+    static boolean before(final TextView tv, Canvas canvas) {
+        Config.maybeReload();
+        curTv = tv;
+        if (readTrans(canvas, TMP)) { entryTx = TMP[0]; entryTy = TMP[1]; }
+        State st = STATES.get(tv);
+        if (st == null) {
+            st = new State();
+            STATES.put(tv, st);
+            attach(tv, st);
+            if (Config.DEBUG_LOG) {
+                Xp.log("TypeFx: editor seen " + tv.getClass().getName()
+                        + " in " + tv.getContext().getPackageName());
+            }
+            return false;
+        }
+        long now = SystemClock.uptimeMillis();
+        CharSequence text = tv.getText();
+        for (Iterator<Anim> it = st.anims.iterator(); it.hasNext(); ) {
+            Anim a = it.next();
+            if (!Config.TYPING_ANIM || now - a.start >= Config.TYPE_DURATION_MS) {
+                dropSpan(text, a);
+                it.remove();
+            }
+        }
+        if (!caretAnimating(st, now)) showCursor(tv, st);
+        return false;
+    }
+
+    /**
+     * Telegram (and its forks) draw their input box with EditTextBoldCursor, which moves the canvas
+     * down by the top padding itself and makes getExtendedPaddingTop() answer 0 during the draw.
+     * Adding the padding again put our letters about one padding too low. The vertical-centering offset still applies (the search bar needs it).
+     */
+    private static boolean isTelegramField(TextView tv, State st) {
+        if (st.tgField < 0) {
+            st.tgField = 0;
+            for (Class<?> c = tv.getClass(); c != null && c != TextView.class; c = c.getSuperclass()) {
+                if (c.getName().endsWith("EditTextBoldCursor")) { st.tgField = 1; break; }
+            }
+        }
+        return st.tgField == 1;
+    }
+
+    private static void dropSpan(CharSequence text, Anim a) {
+        Object sp = a.span;
+        a.span = null;
+        if (sp != null && text instanceof Spannable) {
+            try { ((Spannable) text).removeSpan(sp); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static void hideCursor(TextView tv, State st) {
+        if (!Config.SMOOTH_CARET) return;
+        try {
+            if (!st.cursorHidden && tv.isCursorVisible()) {
+                tv.setCursorVisible(false);
+                st.cursorHidden = true;
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private static void showCursor(final TextView tv, State st) {
+        if (!st.cursorHidden) return;
+        st.cursorHidden = false;
+        tv.post(new Runnable() {
+            @Override public void run() {
+                try { tv.setCursorVisible(true); } catch (Throwable ignored) { }
+            }
+        });
+    }
+
+    static void after(TextView tv, Canvas canvas, boolean saved) {
+        if (saved) canvas.restore();
+        if (curTv == tv) curTv = null;
+        State st = STATES.get(tv);
+        if (st == null) return;
+
+        Layout l = tv.getLayout();
+        if (l == null) return;
+        CharSequence text = tv.getText();
+        long now = SystemClock.uptimeMillis();
+        float dp = tv.getResources().getDisplayMetrics().density;
+        float offX = st.haveReal ? st.realDx : tv.getCompoundPaddingLeft();
+        float offY = st.haveReal ? st.realDy
+                : (isTelegramField(tv, st) ? vOffset(tv) : tv.getExtendedPaddingTop() + vOffset(tv));
+        int color = tv.getCurrentTextColor();
+        boolean more = false;
+
+        // spawn pending deletion bursts
+        if (!st.bursts.isEmpty()) {
+            if (Config.DELETE_PARTICLES) {
+                st.paint.set(tv.getPaint());
+                float w = st.paint.measureText("n") * 0.5f;
+                for (int idx : st.bursts) {
+                    int i = Math.max(0, Math.min(idx, text.length()));
+                    int line = l.getLineForOffset(i);
+                    float cx = l.getPrimaryHorizontal(i) + w;
+                    float cy = (l.getLineTop(line) + l.getLineBottom(line)) * 0.5f;
+                    for (int k = 0; k < Config.PARTICLES_PER_CHAR; k++) {
+                        Particle p = new Particle();
+                        p.x = cx + (RND.nextFloat() - 0.5f) * w;
+                        p.y = cy + (RND.nextFloat() - 0.5f) * dp * 6f;
+                        p.vx = (RND.nextFloat() - 0.5f) * 2f * Config.PARTICLE_SPEED_DP * dp;
+                        p.vy = (-RND.nextFloat() * Config.PARTICLE_SPEED_DP - 8f) * dp;
+                        p.size = (Config.PARTICLE_SIZE_MIN_DP
+                                + RND.nextFloat() * (Config.PARTICLE_SIZE_MAX_DP - Config.PARTICLE_SIZE_MIN_DP)) * dp;
+                        p.born = now;
+                        p.life = Config.PARTICLE_LIFE_MIN_MS
+                                + RND.nextInt(Math.max(1, Config.PARTICLE_LIFE_MAX_MS - Config.PARTICLE_LIFE_MIN_MS));
+                        st.particles.add(p);
+                    }
+                }
+            }
+            st.bursts.clear();
+        }
+
+        canvas.save();
+        canvas.translate(offX, offY);
+
+        // typing animation (+ ghost trail)
+        if (Config.TYPING_ANIM) {
+            for (Iterator<Anim> it = st.anims.iterator(); it.hasNext(); ) {
+                Anim a = it.next();
+                float t = (now - a.start) / (float) Config.TYPE_DURATION_MS;
+                if (t >= 1f || a.index >= text.length()) { dropSpan(text, a); it.remove(); continue; }
+                if (!drawable(text, a.index)) continue;
+                more = true;
+
+                int line = l.getLineForOffset(a.index);
+                float x = l.getPrimaryHorizontal(a.index);
+                float base = l.getLineBaseline(line);
+                Paint p = st.paint;
+                p.set(tv.getPaint());
+                float w = p.measureText(text, a.index, a.index + 1);
+
+                // ghosts first (behind the real glyph)
+                int n = Config.TRAIL_GHOSTS;
+                for (int g = n; g >= 1; g--) {
+                    float tg = t - g * Config.TRAIL_STEP;
+                    if (tg <= 0f) continue;
+                    float fade = 1f - t; // trail disappears as the glyph lands
+                    float am = Config.TRAIL_ALPHA * ((n - g + 1) / (float) (n + 1)) * fade;
+                    glyph(canvas, p, text, a.index, x, base, w, tg, am, dp, color);
+                }
+                glyph(canvas, p, text, a.index, x, base, w, t, 1f, dp, color);
+            }
+        }
+
+        // deletion particles
+        if (!st.particles.isEmpty()) {
+            float g = Config.PARTICLE_GRAVITY_DP * dp;
+            Paint p = st.paint;
+            p.reset();
+            p.setAntiAlias(true);
+            for (Iterator<Particle> it = st.particles.iterator(); it.hasNext(); ) {
+                Particle pt = it.next();
+                float age = now - pt.born;
+                if (age >= pt.life) { it.remove(); continue; }
+                more = true;
+                float s = age / 1000f;
+                float px = pt.x + pt.vx * s;
+                float py = pt.y + pt.vy * s + 0.5f * g * s * s;
+                float f = 1f - age / pt.life;
+                p.setColor(color);
+                p.setAlpha((int) ((color >>> 24) * f * 0.9f));
+                FxShapes.draw(canvas, p, px, py, pt.size * (0.5f + 0.5f * f), pt.vx, pt.vy + g * s, pt);
+            }
+        }
+
+        // smooth caret
+        int sel = tv.getSelectionStart();
+        if (sel >= 0 && sel == tv.getSelectionEnd() && sel <= text.length()) {
+            float cur = l.getPrimaryHorizontal(sel);
+            if (Config.SMOOTH_CARET && caretAnimating(st, now) && !Float.isNaN(st.caretFrom)) {
+                float ct = (now - st.caretStart) / (float) Config.TYPE_DURATION_MS;
+                float x = st.caretFrom + (cur - st.caretFrom) * quint(Math.min(1f, ct));
+                drawCaret(tv, st, canvas, l, sel, x, dp);
+                st.lastCaretX = x;
+                more = true;
+            } else {
+                st.lastCaretX = cur;
+            }
+        }
+
+        canvas.restore();
+        if (more) tv.postInvalidateOnAnimation();
+    }
+
+    // temporary diagnostics: why is the text drawn low while animating?
+    private static int diagCount;
+    private static long diagLast;
+
+    private static void diag(TextView tv, State st, Layout l) {
+        if (!Config.DEBUG_LOG || diagCount > 60) return;
+        long now = SystemClock.uptimeMillis();
+        boolean anim = !st.anims.isEmpty();
+        if (!anim && now - diagLast < 1500) return;
+        if (anim && now - diagLast < 60) return;
+        diagLast = now;
+        diagCount++;
+        float dp = tv.getResources().getDisplayMetrics().density;
+        int vo = vOffset(tv);
+        Xp.log("diag " + (anim ? "ANIM" : "idle") + " dp=" + dp
+                + " haveReal=" + st.haveReal + " realDy=" + st.realDy + " realDx=" + st.realDx
+                + " extTop=" + tv.getExtendedPaddingTop() + " vOff=" + vo
+                + " viewH=" + tv.getHeight() + " layoutH=" + l.getHeight()
+                + " lines=" + l.getLineCount() + " gravity=0x" + Integer.toHexString(tv.getGravity())
+                + " scrollY=" + tv.getScrollY() + " transY=" + tv.getTranslationY()
+                + " padT=" + tv.getPaddingTop() + " padB=" + tv.getPaddingBottom()
+                + " cls=" + tv.getClass().getName());
+    }
+
+    // -------------------------------------------------------------- drawing
+
+    static void glyph(Canvas canvas, Paint p, CharSequence text, int i,
+                              float x, float base, float w, float t, float alphaMul,
+                              float dp, int color) {
+        float b = move(t);
+        float aa = Config.TYPE_START_ALPHA
+                + (1f - Config.TYPE_START_ALPHA) * Math.min(1f, t * Config.TYPE_ALPHA_SPEED);
+        p.setColor(color);
+        int alpha = (int) ((color >>> 24) * aa * alphaMul);
+        p.setAlpha(Math.max(0, Math.min(255, alpha)));
+        float scale = Config.TYPE_START_SCALE + (1f - Config.TYPE_START_SCALE) * b;
+        float dy = (1f - b) * Config.TYPE_DROP_DP * dp;
+        canvas.save();
+        canvas.translate(x + w * 0.5f, base + dy);
+        canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
+        canvas.drawText(text, i, i + 1, -w * 0.5f, 0f, p);
+        canvas.restore();
+    }
+
+    private static void drawCaret(TextView tv, State st, Canvas canvas, Layout l, int sel, float x, float dp) {
+        int line = l.getLineForOffset(sel);
+        int top = l.getLineTop(line);
+        int bottom = l.getLineBottom(line);
+        Drawable cd = caretDrawable(tv, st);
+        if (cd != null) {
+            int w = cd.getIntrinsicWidth();
+            if (w <= 0) w = Math.round(2f * dp);
+            int left = Math.round(x - w / 2f);
+            cd.setBounds(left, top, left + w, bottom);
+            cd.draw(canvas);
+        } else {
+            Paint p = st.paint;
+            p.reset();
+            p.setAntiAlias(true);
+            p.setColor(accent(tv, st));
+            canvas.drawRect(x - dp, top, x + dp, bottom, p);
+        }
+    }
+
+    private static Drawable caretDrawable(TextView tv, State st) {
+        if (!st.caretLookedUp) {
+            st.caretLookedUp = true;
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    Drawable d = tv.getTextCursorDrawable();
+                    if (d != null && d.getConstantState() != null) {
+                        st.caretDrawable = d.getConstantState().newDrawable().mutate();
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        return st.caretDrawable;
+    }
+
+    private static int accent(TextView tv, State st) {
+        if (!st.accentLookedUp) {
+            st.accentLookedUp = true;
+            TypedValue tvl = new TypedValue();
+            st.accent = tv.getContext().getTheme().resolveAttribute(android.R.attr.colorAccent, tvl, true)
+                    ? tvl.data : tv.getCurrentTextColor();
+        }
+        return st.accent;
+    }
+
+    // -------------------------------------------------------------- helpers
+
+    /** Steep ease-out (fast start, long glide) for position/scale. */
+    private static float quint(float t) {
+        float u = 1f - t;
+        return 1f - u * u * u * u * u;
+    }
+
+    /** quint + a small overshoot that settles back to exactly 1 at t=1. */
+    private static float move(float t) {
+        float over = Config.TYPE_OVERSHOOT * 0.12f * (float) Math.sin(Math.PI * t) * (1f - t);
+        return quint(t) + over;
+    }
+
+    private static boolean caretAnimating(State st, long now) {
+        return Config.SMOOTH_CARET && st.caretStart != 0
+                && now - st.caretStart < Config.TYPE_DURATION_MS;
+    }
+
+    private static boolean drawable(CharSequence text, int i) {
+        if (i < 0 || i >= text.length()) return false;
+        char c = text.charAt(i);
+        return !Character.isWhitespace(c) && !Character.isSurrogate(c) && !Character.isISOControl(c);
+    }
+
+    private static void charRect(TextView tv, Layout l, int i, RectF out, Paint scratch) {
+        int line = l.getLineForOffset(i);
+        float x0 = l.getPrimaryHorizontal(i);
+        float x1;
+        if (i + 1 <= tv.getText().length() && l.getLineForOffset(i + 1) == line
+                && l.getLineEnd(line) >= i + 1) {
+            x1 = l.getPrimaryHorizontal(i + 1);
+        } else {
+            scratch.set(tv.getPaint());
+            x1 = x0 + scratch.measureText(tv.getText(), i, i + 1);
+        }
+        out.set(Math.min(x0, x1) - 1f, l.getLineTop(line), Math.max(x0, x1) + 1f, l.getLineBottom(line));
+    }
+
+    private static int vOffset(TextView tv) {
+        try {
+            Object o = Xp.callMethod(tv, "getVerticalOffset", false);
+            return (o instanceof Integer) ? (Integer) o : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static boolean isPassword(TextView tv) {
+        int type = tv.getInputType();
+        int v = type & InputType.TYPE_MASK_VARIATION;
+        int cls = type & InputType.TYPE_MASK_CLASS;
+        if (cls == InputType.TYPE_CLASS_TEXT) {
+            return v == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    || v == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    || v == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+        }
+        return cls == InputType.TYPE_CLASS_NUMBER && v == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+    }
+
+    private static void startCaret(TextView tv, State st, long now) {
+        if (!Config.SMOOTH_CARET || Float.isNaN(st.lastCaretX)) return;
+        hideCursor(tv, st);
+        st.caretFrom = st.lastCaretX;
+        st.caretStart = now;
+    }
+
+    private static void attach(final TextView tv, final State st) {
+        tv.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void afterTextChanged(Editable s) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (Config.DEBUG_LOG && !st.loggedChange) {
+                    st.loggedChange = true;
+                    Xp.log("TypeFx: text changed in " + tv.getClass().getName()
+                            + " focus=" + tv.hasFocus() + " pw=" + isPassword(tv)
+                            + " before=" + before + " count=" + count);
+                }
+                if (!tv.hasFocus() || isPassword(tv)) return;
+                long now = SystemClock.uptimeMillis();
+                int added = count - before;
+                if (added > 0 && added <= Config.MAX_BATCH) {
+                    for (int i = start + before; i < start + count; i++) {
+                        Anim an = new Anim(i, now);
+                        if (Config.TYPING_ANIM && drawable(s, i) && s instanceof Spannable) {
+                            try {
+                                an.span = new ForegroundColorSpan(0x00000000);
+                                ((Spannable) s).setSpan(an.span, i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                            } catch (Throwable t) {
+                                an.span = null;
+                            }
+                        }
+                        // without a span the real glyph can't be hidden, so don't animate it
+                        if (an.span != null || !Config.TYPING_ANIM) st.anims.add(an);
+                    }
+                    startCaret(tv, st, now);
+                    tv.postInvalidateOnAnimation();
+                } else if (added < 0 && -added <= Config.MAX_BATCH) {
+                    for (int k = 0; k < -added; k++) st.bursts.add(start + count);
+                    startCaret(tv, st, now);
+                    tv.postInvalidateOnAnimation();
+                }
+            }
+        });
+    }
+}
