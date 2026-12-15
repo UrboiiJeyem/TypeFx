@@ -163,6 +163,7 @@ final class TextFx {
                 it.remove();
             }
         }
+        rehide(text, st);
         if (!caretAnimating(st, now)) showCursor(tv, st);
         return false;
     }
@@ -180,6 +181,25 @@ final class TextFx {
             }
         }
         return st.tgField == 1;
+    }
+
+    /**
+     * Keyboards that use a composing word (Viber with Gboard, for example) replace the whole word on
+     * every key press, and that wipes the hiding spans of letters that are still animating. Those
+     * letters then showed up twice (real glyph plus animated copy). Put the missing spans back.
+     */
+    private static void rehide(CharSequence text, State st) {
+        if (!(text instanceof Spannable) || st.anims.isEmpty()) return;
+        Spannable sp = (Spannable) text;
+        int len = text.length();
+        for (Anim a : st.anims) {
+            if (a.span == null || a.index >= len) continue;
+            try {
+                if (sp.getSpanStart(a.span) < 0) {
+                    sp.setSpan(a.span, a.index, a.index + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            } catch (Throwable ignored) { }
+        }
     }
 
     private static void dropSpan(CharSequence text, Anim a) {
@@ -499,6 +519,7 @@ final class TextFx {
                 if (!tv.hasFocus() || isPassword(tv)) return;
                 long now = SystemClock.uptimeMillis();
                 int added = count - before;
+                rehide(s, st);
                 if (added > 0 && added <= Config.MAX_BATCH) {
                     for (int i = start + before; i < start + count; i++) {
                         Anim an = new Anim(i, now);

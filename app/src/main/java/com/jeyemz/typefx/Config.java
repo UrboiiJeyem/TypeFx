@@ -13,12 +13,14 @@ final class Config {
     static final String PREFS = "typefx_prefs";
 
     /** Writes TypeFx lines to the LSPosed log (Logs > Modules). Turn off when done. */
-    static final boolean DEBUG_LOG = true;
+    static final boolean DEBUG_LOG = false;
 
     /** EXPERIMENTAL: deletion particles for Jetpack Compose / custom-drawn text. */
     static final boolean COMPOSE_FX = true;
     /** Typing animation in Compose text. Off: Compose doesn't redraw per frame, so it can't animate properly. */
-    static final boolean COMPOSE_TYPING_ANIM = false;
+    static final boolean COMPOSE_TYPING_ANIM = true;
+    /** Compose typing animation drawn in a window overlay (60 fps) instead of inside Compose's text. */
+    static final boolean COMPOSE_OVERLAY = true;
 
     static volatile boolean TYPING_ANIM = true;
     static volatile boolean DELETE_PARTICLES = true;

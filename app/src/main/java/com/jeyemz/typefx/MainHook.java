@@ -6,6 +6,7 @@ import android.graphics.Path;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.view.View;
+import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.TextView;
 
@@ -55,6 +56,7 @@ public class MainHook extends XposedModule {
                     tvDepth++;
                     tvEnter = SystemClock.uptimeMillis();
                     editor = TextFx.isEditor(self);
+                    logView(self, editor);
                     if (editor) saved = TextFx.before((TextView) self, canvas);
                 } catch (Throwable t) {
                     Xp.log("before: " + t);
@@ -73,6 +75,19 @@ public class MainHook extends XposedModule {
         } catch (Throwable t) {
             Xp.log("hook failed in TextView.onDraw: " + t);
         }
+    }
+
+    private static final java.util.HashSet<String> SEEN_VIEWS = new java.util.HashSet<>();
+
+    /** Debug: which EditText classes actually reach our onDraw hook. */
+    private static void logView(Object self, boolean editor) {
+        if (!Config.DEBUG_LOG) return;
+        String n = self.getClass().getName();
+        if (!editor && !n.contains("EditText")) return;
+        synchronized (SEEN_VIEWS) {
+            if (SEEN_VIEWS.size() > 20 || !SEEN_VIEWS.add(n)) return;
+        }
+        Xp.log("onDraw seen: " + n + " editor=" + editor);
     }
 
     // ------------------------------------------- Compose / custom Layout drawing
@@ -160,6 +175,20 @@ public class MainHook extends XposedModule {
         return chain.proceed();
     };
 
+    private final XposedInterface.Hooker selHooker = chain -> {
+        try {
+            if (chain.getArgs().size() >= 3 && chain.getArg(0) instanceof View) {
+                Object v = chain.getArg(0);
+                ComposeFx.onIme(v);
+                ComposeFx.onSelection((Integer) chain.getArg(2));
+                if (Config.DEBUG_LOG) logIme(v);
+            }
+        } catch (Throwable t) {
+            Xp.log("sel: " + t);
+        }
+        return chain.proceed();
+    };
+
     private static void logIme(Object v) {
         StringBuilder sb = new StringBuilder();
         Class<?> c = v.getClass();
@@ -176,10 +205,40 @@ public class MainHook extends XposedModule {
                 + " editor=" + TextFx.isEditor(v));
     }
 
+    private static int cursorLogs;
+
+    /** Debug: does the keyboard get told where the caret is on screen? (would give us exact coordinates) */
+    private final XposedInterface.Hooker cursorHooker = chain -> {
+        try {
+            if (chain.getArgs().size() >= 2 && chain.getArg(1) instanceof CursorAnchorInfo) {
+                ComposeFx.onAnchor((CursorAnchorInfo) chain.getArg(1));
+            }
+        } catch (Throwable ignored) { }
+        try {
+            if (Config.DEBUG_LOG && cursorLogs < 6 && chain.getArgs().size() >= 2
+                    && chain.getArg(1) instanceof CursorAnchorInfo) {
+                cursorLogs++;
+                CursorAnchorInfo ci = (CursorAnchorInfo) chain.getArg(1);
+                float[] mv = new float[9];
+                ci.getMatrix().getValues(mv);
+                Xp.log("TypeFx[probe]: cursorAnchor x=" + ci.getInsertionMarkerHorizontal()
+                        + " top=" + ci.getInsertionMarkerTop() + " base=" + ci.getInsertionMarkerBaseline()
+                        + " bottom=" + ci.getInsertionMarkerBottom() + " matrixTx=" + mv[2] + " matrixTy=" + mv[5]);
+            }
+        } catch (Throwable ignored) { }
+        return chain.proceed();
+    };
+
     private void hookIme() {
         try {
+            hook(InputMethodManager.class.getDeclaredMethod("updateCursorAnchorInfo",
+                    View.class, CursorAnchorInfo.class)).intercept(cursorHooker);
+        } catch (Throwable t) {
+            Xp.log("ime hook failed (updateCursorAnchorInfo): " + t);
+        }
+        try {
             hook(InputMethodManager.class.getDeclaredMethod("updateSelection",
-                    View.class, int.class, int.class, int.class, int.class)).intercept(imeHooker);
+                    View.class, int.class, int.class, int.class, int.class)).intercept(selHooker);
         } catch (Throwable t) {
             Xp.log("ime hook failed (updateSelection): " + t);
         }
