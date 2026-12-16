@@ -19,6 +19,10 @@ An LSPosed module that adds typing animations, a ghost trail, deletion particles
 2. In LSPosed › Modules › TypeFx, enable it and tick your apps.
 3. Force-stop those apps once. After that, settings apply live.
 
+## Telegram Channel
+Join in my Telegram channel to get notified as soon as a new release is available:
+t.me/jmzdmpyrd
+
 ## Building
 Open the project in Code on the Go (or Android Studio) and run `:app:assembleRelease`.
 
