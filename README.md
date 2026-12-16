@@ -21,7 +21,7 @@ An LSPosed module that adds typing animations, a ghost trail, deletion particles
 
 ## Telegram Channel
 Join in my Telegram channel to get notified as soon as a new release is available:
-t.me/jmzdmpyrd
+https://t.me/jmzdmpyrd
 
 ## Building
 Open the project in Code on the Go (or Android Studio) and run `:app:assembleRelease`.
