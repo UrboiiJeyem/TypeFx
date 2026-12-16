@@ -58,7 +58,7 @@ final class ComposeFx {
     };
 
     private static final class Anim {
-        final int index; final long start;
+        final int index; long start;
         boolean overlay;
         Anim(int i, long s) { index = i; start = s; }
     }
@@ -140,8 +140,10 @@ final class ComposeFx {
         if (!Config.COMPOSE_FX) return false;
         CharSequence cs = l.getText();
         int len = cs.length();
-        if (len > 300) return false;
         long now = SystemClock.uptimeMillis();
+        // Texts over 300 letters are only handled while the keyboard is in use (a long message being typed);
+        // long texts that are just shown, like message bubbles, are left alone so they cost nothing.
+        if (len > 300 && (len > 20000 || now - lastIme > 3000L)) return false;
         // nobody typed lately and nothing is animating: don't touch the (many) other texts at all
         if (activeEntry == null && now - lastIme > 30000) return false;
         dbgCalls++;
@@ -438,23 +440,68 @@ final class ComposeFx {
 
     /** Called with every CursorAnchorInfo the app sends to the keyboard: matrix = field -> screen. */
     private static volatile int anchorSelEnd = -1;
+    private static volatile float anchorCaretH, anchorCaretBottom;
+    private static volatile boolean anchorCaretOk;
 
     static void onAnchor(CursorAnchorInfo info) {
         try {
             float[] v = new float[9];
             info.getMatrix().getValues(v);
+            float h = info.getInsertionMarkerHorizontal();
+            float bt = info.getInsertionMarkerBottom();
+            anchorCaretH = h;
+            anchorCaretBottom = bt;
+            anchorCaretOk = !Float.isNaN(h) && !Float.isNaN(bt);
             anchorVals = v;
             anchorAt = SystemClock.uptimeMillis();
             anchorSelEnd = info.getSelectionEnd();
         } catch (Throwable ignored) { }
     }
 
+    private static final float[] CAL = new float[2];
+    private static final float[] CPT = new float[2];
+    private static int dbgCalib;
+
+    /**
+     * Where the keyboard says the caret is (field space, from the newest anchor) against where our layout
+     * and canvas matrix put it. The difference is whatever the scrolling of a tall or long field adds on top
+     * of the canvas matrix. Result in CAL (field space px). False: keep the old placement.
+     */
+    private static boolean calibrate(Layout l, CharSequence cs, Matrix m) {
+        try {
+            long now = SystemClock.uptimeMillis();
+            if (!anchorCaretOk || now - anchorAt > 400L) return false;
+            int off = anchorSelEnd;
+            if (off < 0 || off > cs.length()) return false;
+            int line = l.getLineForOffset(off);
+            CPT[0] = l.getPrimaryHorizontal(off);
+            CPT[1] = l.getLineBottom(line);
+            m.mapPoints(CPT);
+            float dx = anchorCaretH - CPT[0];
+            float dy = anchorCaretBottom - CPT[1];
+            float size = l.getPaint().getTextSize();
+            if (Math.abs(dx) > l.getWidth() + size || Math.abs(dy) > l.getHeight() + size) return false;
+            CAL[0] = dx;
+            CAL[1] = dy;
+            if (Config.DEBUG_LOG && dbgCalib < 70 && (dbgCalib < 8 || Math.abs(dx) > 2f || Math.abs(dy) > 2f)) {
+                dbgCalib++;
+                Xp.log("TypeFx[calib]: dx=" + dx + " dy=" + dy + " off=" + off + " len=" + cs.length()
+                        + " lines=" + l.getLineCount() + " caretH=" + anchorCaretH + " caretBottom=" + anchorCaretBottom
+                        + " lineBottom=" + l.getLineBottom(line) + " mapped=" + CPT[0] + "," + CPT[1]
+                        + " layoutH=" + l.getHeight() + " anchorAge=" + (now - anchorAt) + "ms");
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static final class OGlyph {
         FxEntry entry; Anim anim;
         String ch; Paint paint;
         float x, base, w, dp; int color;
-        long start, restoredAt; boolean restored;
-        float tx, size, ax, nw, nh;
+        long start, created, restoredAt; boolean restored;
+        float tx, size, ax, nw, nh, cdx, cdy;
         final RectF clip = new RectF(); boolean hasClip;
         final float[] cm = new float[9];
         final RectF local = new RectF();
@@ -477,10 +524,11 @@ final class ComposeFx {
      * moving (the message bar grows by a line when the text wraps). Falls back to the matrix from
      * when the effect started if the newest anchor belongs to a different field.
      */
-    private static void liveMatrix(float[] cm, float ax, float[] frozen, Matrix out) {
+    private static void liveMatrix(float[] cm, float ax, float[] frozen, float cdx, float cdy, Matrix out) {
         float[] av = anchorVals;
         if (av != null && Math.abs(av[Matrix.MTRANS_X] - ax) < 4f) {
             out.setValues(av);
+            out.preTranslate(cdx, cdy);
             CM2.setValues(cm);
             out.preConcat(CM2);
         } else {
@@ -491,7 +539,7 @@ final class ComposeFx {
     private static final class OBurst {
         final ArrayList<Particle> parts = new ArrayList<>();
         final float[] cm = new float[9], vals = new float[9];
-        float ax, dp; int color, maxLife; long start;
+        float ax, dp, cdx, cdy; int color, maxLife; long start;
         final RectF local = new RectF(), sr = new RectF();
     }
 
@@ -543,8 +591,10 @@ final class ComposeFx {
             }
             c.getMatrix(M);
             M.getValues(b.cm);
+            if (calibrate(l, cs, M)) { b.cdx = CAL[0]; b.cdy = CAL[1]; }
             Matrix total = new Matrix();
             total.setValues(av);
+            total.preTranslate(b.cdx, b.cdy);
             total.preConcat(M);
             total.getValues(b.vals);
             b.ax = av[Matrix.MTRANS_X];
@@ -588,11 +638,13 @@ final class ComposeFx {
             Matrix am = new Matrix();
             am.setValues(av);
             c.getMatrix(M);
+            OGlyph g = new OGlyph();
+            if (calibrate(l, cs, M)) { g.cdx = CAL[0]; g.cdy = CAL[1]; }
             Matrix total = new Matrix(am);
+            total.preTranslate(g.cdx, g.cdy);
             total.preConcat(M);
 
-            OGlyph g = new OGlyph();
-            g.entry = e; g.anim = a; g.start = now;
+            g.entry = e; g.anim = a; g.start = now; g.created = now;
             g.tx = curTx; g.size = l.getPaint().getTextSize();
             g.ch = String.valueOf(cs.charAt(a.index));
             int line = l.getLineForOffset(a.index);
@@ -615,6 +667,7 @@ final class ComposeFx {
             g.sr.set(g.local);
             total.mapRect(g.sr);
 
+            holdUntilVisible(g, now);
             OG.add(g);
             wantHost = (ViewGroup) rv;
             queueFrame(0);
@@ -637,6 +690,21 @@ final class ComposeFx {
     }
 
     /**
+     * The text box scrolls a little behind the caret, so a freshly typed letter can be laid out past the
+     * right edge of the box for the first fraction of a second, where nothing is visible. Start its
+     * animation (and keep the real letter hidden) only once it has come into view, otherwise the whole
+     * animation plays unseen and the letter just pops in.
+     */
+    private static void holdUntilVisible(OGlyph g, long now) {
+        if (!FOLLOW_SCROLL || !g.hasClip || g.restored) return;
+        if (now - g.created > 900L) return;
+        if (g.x + g.w * 0.5f > g.clip.right) {
+            g.start = now;
+            g.anim.start = now;
+        }
+    }
+
+    /**
      * Word wrap moves letters that were typed a moment ago to the next line. Follow the real layout
      * on every redraw, otherwise the animated copy is left behind at its old spot.
      */
@@ -652,12 +720,15 @@ final class ComposeFx {
             g.base = l.getLineBaseline(line);
             M.getValues(g.cm);
             if (c.getClipBounds(CLIP)) { g.clip.set(CLIP); g.hasClip = true; }
+            holdUntilVisible(g, SystemClock.uptimeMillis());
+            if (calibrate(l, cs, M)) { g.cdx = CAL[0]; g.cdy = CAL[1]; }
             if (FOLLOW_SCROLL) {
                 g.tx = curTx;
                 // the field moved (scrolled): rebuild the field->screen matrix from the newest keyboard anchor
                 float[] av = anchorVals;
                 if (av != null && SystemClock.uptimeMillis() - anchorAt < 600L) {
                     TM.setValues(av);
+                    TM.preTranslate(g.cdx, g.cdy);
                     TM.preConcat(M);
                     TM.getValues(g.vals);
                     g.ax = av[Matrix.MTRANS_X];
@@ -864,7 +935,7 @@ final class ComposeFx {
             host.getLocationOnScreen(loc);
             int l = Integer.MAX_VALUE, t = Integer.MAX_VALUE, r = Integer.MIN_VALUE, b = Integer.MIN_VALUE;
             for (OGlyph g : OG) {
-                liveMatrix(g.cm, g.ax, g.vals, OM);
+                liveMatrix(g.cm, g.ax, g.vals, g.cdx, g.cdy, OM);
                 g.sr.set(g.local);
                 OM.mapRect(g.sr);
                 l = Math.min(l, (int) Math.floor(g.sr.left) - loc[0] - 8);
@@ -873,7 +944,7 @@ final class ComposeFx {
                 b = Math.max(b, (int) Math.ceil(g.sr.bottom) - loc[1] + 8);
             }
             for (OBurst bu : OB) {
-                liveMatrix(bu.cm, bu.ax, bu.vals, OM);
+                liveMatrix(bu.cm, bu.ax, bu.vals, bu.cdx, bu.cdy, OM);
                 bu.sr.set(bu.local);
                 OM.mapRect(bu.sr);
                 l = Math.min(l, (int) Math.floor(bu.sr.left) - loc[0] - 8);
@@ -892,13 +963,19 @@ final class ComposeFx {
                 float t = Math.min(1f, (now - g.start) / (float) Config.TYPE_DURATION_MS);
                 c.save();
                 c.translate(-loc[0], -loc[1]);
-                liveMatrix(g.cm, g.ax, g.vals, OM);
+                liveMatrix(g.cm, g.ax, g.vals, g.cdx, g.cdy, OM);
                 c.concat(OM);
                 if (g.nw > 0f && g.nh > 0f) {
                     // keep the letter fully visible while it rises from below; the bar has about this much
                     // padding under the text, so it still can't float outside the bar
                     float m = 4f * g.dp;
-                    c.clipRect(-m, -2f * g.dp, Math.max(g.nw, g.x + g.w * 3f) + m, g.nh + (Config.TYPE_DROP_DP + 6f) * g.dp);
+                    float clipTop = -2f * g.dp;
+                    float clipBottom = g.nh;
+                    if (g.hasClip) {
+                        clipTop = Math.min(clipTop, g.clip.top - 2f * g.dp);
+                        clipBottom = Math.max(clipBottom, g.clip.bottom);
+                    }
+                    c.clipRect(-m, clipTop, Math.max(g.nw, g.x + g.w * 3f) + m, clipBottom + (Config.TYPE_DROP_DP + 6f) * g.dp);
                 }
                 // The text box scrolls a little behind the caret, so a new letter can be laid out past the right
                 // edge for a moment. The real text is clipped there, the overlay must be too (horizontally only,
@@ -929,7 +1006,7 @@ final class ComposeFx {
                 float grav = Config.PARTICLE_GRAVITY_DP * b.dp;
                 c.save();
                 c.translate(-loc[0], -loc[1]);
-                liveMatrix(b.cm, b.ax, b.vals, OM);
+                liveMatrix(b.cm, b.ax, b.vals, b.cdx, b.cdy, OM);
                 c.concat(OM);
                 BP.reset();
                 BP.setAntiAlias(true);
