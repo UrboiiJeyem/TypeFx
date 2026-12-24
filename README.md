@@ -15,9 +15,9 @@ An LSPosed module that adds typing animations, a ghost trail, deletion particles
 - Optional update check against GitHub releases
 - Master on/off switch
 
-<p align="center"><img src="screenshots/banner.jpg" width="100%" alt="TypeFx"></p>
-
 ## Screenshots
+
+<p align="center"><img src="screenshots/banner.jpg" width="100%" alt="TypeFx"></p>
 
 <p align="center">
   <img src="screenshots/home.jpg" width="30%">
