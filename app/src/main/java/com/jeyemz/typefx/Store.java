@@ -36,6 +36,21 @@ final class Store {
         MAIN.post(() -> { if (listener != null) listener.run(); });
     }
 
+    /** The LSPosed connection, or null when not connected. */
+    static XposedService service() { return service; }
+
+    /** Packages ticked for TypeFx in LSPosed (empty when not connected). */
+    static java.util.List<String> scope() {
+        XposedService s = service;
+        if (s == null) return java.util.Collections.emptyList();
+        try {
+            java.util.List<String> l = s.getScope();
+            return l != null ? l : java.util.Collections.<String>emptyList();
+        } catch (Throwable t) {
+            return java.util.Collections.emptyList();
+        }
+    }
+
     private static SharedPreferences remote() {
         XposedService s = service;
         if (s == null) return null;

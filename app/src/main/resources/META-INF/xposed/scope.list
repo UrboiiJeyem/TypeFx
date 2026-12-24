@@ -2,5 +2,10 @@ com.android.settings
 com.google.android.apps.messaging
 com.whatsapp
 com.facebook.orca
+com.facebook.katana
+com.facebook.lite
 com.instagram.android
+com.instagram.barcelona
+org.telegram.messenger
+com.viber.voip
 com.miui.notes

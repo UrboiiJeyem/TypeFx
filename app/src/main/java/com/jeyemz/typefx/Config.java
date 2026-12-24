@@ -22,6 +22,11 @@ final class Config {
     /** Compose typing animation drawn in a window overlay (60 fps) instead of inside Compose's text. */
     static final boolean COMPOSE_OVERLAY = true;
 
+    /** Package of the app this process belongs to (null inside the settings app). */
+    static volatile String pkg;
+    /** Per-app switches from the Per-app screen: TypeFx fully off here / only the Compose overlay off here. */
+    static volatile boolean APP_OFF, APP_COMPOSE_OFF;
+
     static volatile boolean TYPING_ANIM = true;
     static volatile boolean DELETE_PARTICLES = true;
     static volatile boolean SMOOTH_CARET = true;
@@ -48,6 +53,10 @@ final class Config {
 
     /** Ignore changes bigger than this (paste, setText, autofill). */
     static final int MAX_BATCH = 3;
+
+    /** A deleted block spreads at most this many particle spots / particles over the lines you can SEE, so it never lags. */
+    static final int BLOCK_SITES = 240;
+    static final int BLOCK_PARTICLES = 480;
 
     // ---------------------------------------------------------------- loading
 
@@ -83,19 +92,29 @@ final class Config {
     /** Also used by the settings screen so its own live preview reacts immediately. */
     static void applyFrom(SharedPreferences p) {
         if (p == null) return;
-        boolean on = p.getBoolean("enabled", true);
+        String pk = pkg;
+        if (pk != null) {
+            APP_OFF = p.getBoolean("app_off." + pk, false);
+            APP_COMPOSE_OFF = p.getBoolean("app_compose_off." + pk, false);
+        }
+        boolean on = p.getBoolean("enabled", true) && !APP_OFF;
         TYPING_ANIM = on && p.getBoolean("typing_anim", true);
         DELETE_PARTICLES = on && p.getBoolean("delete_particles", true);
         SMOOTH_CARET = on && p.getBoolean("smooth_caret", true);
         TYPE_DURATION_MS = p.getInt("type_duration", 280);
+        // r50: one dial that makes every effect stronger or calmer together. 100% leaves every value exactly as set.
+        float k = p.getFloat("effect_strength", 1f);
+        if (k < 0.5f) k = 0.5f; else if (k > 1.5f) k = 1.5f;
+        if (Math.abs(k - 1f) < 0.001f) k = 1f;
         TYPE_START_SCALE = p.getFloat("type_start_scale", 0.45f);
-        TYPE_DROP_DP = p.getFloat("type_drop_dp", 9f);
+        if (k != 1f) TYPE_START_SCALE = Math.max(0.1f, Math.min(1f, 1f - (1f - TYPE_START_SCALE) * k));
+        TYPE_DROP_DP = p.getFloat("type_drop_dp", 9f) * k;
         TYPE_START_ALPHA = p.getFloat("type_start_alpha", 0.3f);
         TYPE_ALPHA_SPEED = p.getFloat("type_alpha_speed", 1.1f);
-        TYPE_OVERSHOOT = p.getFloat("type_overshoot", 1.2f);
+        TYPE_OVERSHOOT = p.getFloat("type_overshoot", 1.2f) * k;
         TRAIL_GHOSTS = p.getBoolean("trail_on", true) ? p.getInt("trail_ghosts", 3) : 0;
-        TRAIL_ALPHA = p.getFloat("trail_alpha", 0.35f);
-        PARTICLES_PER_CHAR = p.getInt("particles_per_char", 7);
+        TRAIL_ALPHA = Math.max(0f, Math.min(1f, p.getFloat("trail_alpha", 0.35f) * k));
+        PARTICLES_PER_CHAR = k == 1f ? p.getInt("particles_per_char", 7) : Math.round(p.getInt("particles_per_char", 7) * k);
         PARTICLE_SPEED_DP = p.getFloat("particle_speed", 45f);
         PARTICLE_SHAPE = p.getInt("particle_shape", 0);
         PARTICLE_COLOR = p.getInt("particle_color", 0);

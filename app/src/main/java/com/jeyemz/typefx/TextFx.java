@@ -48,6 +48,7 @@ final class TextFx {
         final ArrayList<Anim> anims = new ArrayList<>();
         final ArrayList<Particle> particles = new ArrayList<>();
         final ArrayList<Integer> bursts = new ArrayList<>();
+        float[] blockPre, blockPts;   // where a deleted block of text sat (x, y pairs), taken before it is removed
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rect = new RectF();
         // smooth caret
@@ -273,6 +274,29 @@ final class TextFx {
                 }
             }
             st.bursts.clear();
+        }
+        if (st.blockPts != null) {
+            if (Config.DELETE_PARTICLES) {
+                float w = tv.getPaint().measureText("n") * 0.5f;
+                int sites = st.blockPts.length / 2;
+                int per = Math.max(2, Math.min(Config.PARTICLES_PER_CHAR, Config.BLOCK_PARTICLES / Math.max(1, sites)));
+                for (int k = 0; k < sites; k++) {
+                    for (int n = 0; n < per; n++) {
+                        Particle p = new Particle();
+                        p.x = st.blockPts[2 * k] + (RND.nextFloat() - 0.5f) * w * 2f;
+                        p.y = st.blockPts[2 * k + 1] + (RND.nextFloat() - 0.5f) * dp * 6f;
+                        p.vx = (RND.nextFloat() - 0.5f) * 2f * Config.PARTICLE_SPEED_DP * dp;
+                        p.vy = (-RND.nextFloat() * Config.PARTICLE_SPEED_DP - 8f) * dp;
+                        p.size = (Config.PARTICLE_SIZE_MIN_DP
+                                + RND.nextFloat() * (Config.PARTICLE_SIZE_MAX_DP - Config.PARTICLE_SIZE_MIN_DP)) * dp;
+                        p.born = now;
+                        p.life = Config.PARTICLE_LIFE_MIN_MS
+                                + RND.nextInt(Math.max(1, Config.PARTICLE_LIFE_MAX_MS - Config.PARTICLE_LIFE_MIN_MS));
+                        st.particles.add(p);
+                    }
+                }
+            }
+            st.blockPts = null;
         }
 
         canvas.save();
@@ -503,9 +527,64 @@ final class TextFx {
         st.caretStart = now;
     }
 
+    /** Spread a limited number of points over the part of the deleted letters [start, start+count) you can see. */
+    private static float[] blockPoints(TextView tv, int start, int count) {
+        Layout l = tv.getLayout();
+        if (l == null) return null;
+        int len = l.getText().length();
+        int end = Math.min(len, start + count);
+        if (end <= start) return null;
+        float w = tv.getPaint().measureText("n") * 0.5f;
+        int first = l.getLineForOffset(start), last = l.getLineForOffset(Math.max(start, end - 1));
+        android.graphics.Rect vis = new android.graphics.Rect();
+        if (tv.getLocalVisibleRect(vis)) {
+            int pad = tv.getExtendedPaddingTop();
+            first = Math.max(first, l.getLineForVertical(Math.max(0, vis.top - pad)));
+            last = Math.min(last, l.getLineForVertical(Math.max(0, vis.bottom - pad)));
+        }
+        if (last < first) return null;
+        int lines = last - first + 1;
+        int perLine = Math.max(1, Math.min(8, Config.BLOCK_SITES / lines));
+        ArrayList<Float> pts = new ArrayList<>();
+        for (int line = first; line <= last && pts.size() < Config.BLOCK_SITES * 2; line++) {
+            int s0 = Math.max(start, l.getLineStart(line)), s1 = Math.min(end, l.getLineEnd(line));
+            if (s1 <= s0) continue;
+            int n = Math.min(s1 - s0, perLine);
+            float y = (l.getLineTop(line) + l.getLineBottom(line)) * 0.5f;
+            for (int k = 0; k < n; k++) {
+                int idx = s0 + (int) ((long) k * (s1 - s0) / n);
+                pts.add(l.getPrimaryHorizontal(idx) + w);
+                pts.add(y);
+            }
+        }
+        if (pts.isEmpty()) return null;
+        float[] out = new float[pts.size()];
+        for (int i = 0; i < out.length; i++) out[i] = pts.get(i);
+        return out;
+    }
+
+    private static int dbgBlock;
+
     private static void attach(final TextView tv, final State st) {
         tv.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                st.blockPre = null;
+                if (count - after <= Config.MAX_BATCH || !Config.DELETE_PARTICLES) return;
+                // A whole block is about to be deleted or cut (some apps, Keep for one, replace it with one leftover
+                // character): remember where its letters are while the old layout is still there. Clearing the field
+                // after a send has no selection, so it is skipped.
+                int ss = tv.getSelectionStart(), se = tv.getSelectionEnd();
+                boolean selected = ss >= 0 && se >= 0 && ss != se;
+                if (Config.DEBUG_LOG && dbgBlock < 12) {
+                    dbgBlock++;
+                    Xp.log("TypeFx: block change start=" + start + " count=" + count + " after=" + after
+                            + " sel=" + ss + ".." + se + " focus=" + tv.hasFocus() + " layout=" + (tv.getLayout() != null));
+                }
+                if (selected && tv.hasFocus() && !isPassword(tv)) {
+                    try { st.blockPre = blockPoints(tv, start, count); } catch (Throwable ignored) { }
+                }
+            }
             @Override public void afterTextChanged(Editable s) {}
 
             @Override
@@ -538,6 +617,11 @@ final class TextFx {
                     tv.postInvalidateOnAnimation();
                 } else if (added < 0 && -added <= Config.MAX_BATCH) {
                     for (int k = 0; k < -added; k++) st.bursts.add(start + count);
+                    startCaret(tv, st, now);
+                    tv.postInvalidateOnAnimation();
+                } else if (added < 0 && st.blockPre != null) {
+                    st.blockPts = st.blockPre;
+                    st.blockPre = null;
                     startCaret(tv, st, now);
                     tv.postInvalidateOnAnimation();
                 }
