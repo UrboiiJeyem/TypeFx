@@ -1,0 +1,59 @@
+Changelogs:
+
+4.0
+
+New:
+
+- Redesigned app. A floating bottom bar with four pages (Effects, Apps, Diagnostics, More), a slowly drifting peach, pink and blue gradient behind every page, expanding effect cards (Typing, Trail, Particles, Caret) with their own on/off switches, and a live preview that replays as you move a slider. Sliders are now rounded pills with a gradient fill, one line per setting. Cards slide in, pages cross-fade, and switches, sliders and buttons give a small haptic tick. Everything calms down automatically if you turned animations off on your phone.
+
+- One-tap styles. Subtle, Default, Bouncy and Chaos sit under the preview. The one you are on is highlighted, and if you changed settings yourself TypeFx asks before replacing them.
+
+- Strength. A single slider (50% to 150%) that makes every effect calmer or stronger. At 100% nothing changes.
+
+- Per-app switches. The Apps page lists every app you ticked in LSPosed with its real name and icon. Turn TypeFx off for just one app, or turn off only the Compose overlay (used by Instagram, Threads and similar apps). Changes apply within a second or two, no restart needed.
+
+- Diagnostics page. A simple summary, then your apps grouped as needs attention, Working and Not opened yet. Tap an app for its full log with a Copy button. A Details fold holds device, LSPosed and root info. Reads each app's report with root, also when more than one copy of TypeFx is installed.
+
+- More page. Presets (Subtle, Bouncy, Chaos, or save and load your own file), Reset to defaults, Check for updates, Report a bug and About.
+
+- Update checker. TypeFx asks GitHub for the latest release at most every 12 hours (you can turn it off). A pill appears in the header when a newer version is out. New permission: INTERNET, used only for this.
+
+- Report a bug. One tap copies your device info and hook report, then opens a new GitHub issue.
+
+- Fail-safe. If TypeFx's hooks keep throwing errors inside an app, it switches itself off in that app until the app restarts, so a bug can't make an app laggy or unusable. Occasional errors don't trigger it.
+
+- Edits anywhere in the text (Compose apps). Typing or deleting in the middle of a message, or in pasted text, now gets the typing animation and deletion particles, not only at the end.
+
+- Whole-block delete. Cutting or deleting a block of text, including long multi-line messages, shows the deletion particles over the visible lines.
+
+- More reliable hooks. If a newer Android or ROM changes a text-drawing method, TypeFx finds the closest matching version instead of losing the hook in that app. Diagnostics marks these as "alt signature".
+
+- Lighter in the background. When you are not typing, text drawing in Compose apps takes a quick exit and costs almost nothing.
+
+- Smoother interface. Pages change the moment you touch the bar, the highest refresh rate your screen supports (up to 120 Hz) is requested, and app names and icons are cached so the Apps page opens instantly.
+
+- Dialogs are cards with centred buttons. The About page shows the TypeFx icon.
+
+- Wider recommended scope: Facebook, Threads, Telegram, Viber, Chrome are now suggested in LSPosed.
+
+Fixed:
+
+- First letter after reopening an app now animates like the rest, instead of showing late or without its animation.
+
+- Stray deletion bursts no longer appear in search bars when a list on the screen changes (for example a date changing in the Claude app) or when you send a message.
+
+- Stray left-over letters after sending a message are gone.
+
+- Placement in tall, scrolling text boxes and long search bars. Particles and letters no longer jump to the top of the box, to the wrong line or to a doubled spot when the text wraps. The keyboard's caret report is only used when it matches the text, with the last good position as a fallback.
+
+- Letters that join (fi, fl, ff) animate correctly instead of doubling.
+
+- Fast typing and erasing no longer leaves a stray letter behind or a glitchy burst.
+
+- Keyboard suggestions and autocorrect: tapping a suggestion no longer leaves a doubled or missing letter for a moment.
+
+- Fast deleting no longer skips particles when the keyboard's caret report lags a letter behind.
+
+- Diagnostics stuck on "Waiting for data" in some installs is fixed.
+
+- Sliders no longer steal your scroll. Starting a scroll on a slider scrolls the page. A sideways drag moves the slider.

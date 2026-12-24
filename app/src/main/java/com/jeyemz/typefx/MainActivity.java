@@ -1980,7 +1980,7 @@ public class MainActivity extends Activity {
         addRow(links, tile(Icon.LAYERS, null), "Source code", "github.com/UrboiiJeyem/TypeFx", chevron(),
                 () -> openUrl("https://github.com/UrboiiJeyem/TypeFx"));
         addRow(links, tile(Icon.SPARKLE, null), "Telegram channel", "Get new releases as soon as they land", chevron(),
-                () -> openUrl("https://t.me/jmzdmpyrd"));
+                () -> openUrl("https://t.me/TypeFxOfficial"));
         addRow(links, tile(Icon.INFO, null), "Release notes", "See what changed in each version", chevron(),
                 () -> openUrl(Updater.RELEASES));
         box.addView(links);
