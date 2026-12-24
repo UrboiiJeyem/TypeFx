@@ -21,10 +21,7 @@ An LSPosed module that adds typing animations, a ghost trail, deletion particles
 
 ## Telegram Channel
 Join in my Telegram channel to get notified as soon as a new release is available:
-https://t.me/jmzdmpyrd
-
-## Building
-Open the project in Code on the Go (or Android Studio) and run `:app:assembleRelease`.
+https://t.me/TypeFxOfficial
 
 ## Feedback
 Open an issue with your device, Android version, the app affected and what happened.
