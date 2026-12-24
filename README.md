@@ -15,6 +15,23 @@ An LSPosed module that adds typing animations, a ghost trail, deletion particles
 - Optional update check against GitHub releases
 - Master on/off switch
 
+<p align="center"><img src="screenshots/banner.jpg" width="100%" alt="TypeFx"></p>
+
+## Screenshots
+
+<p align="center">
+  <img src="screenshots/home.jpg" width="30%">
+  <img src="screenshots/typing.jpg" width="30%">
+  <img src="screenshots/trail.jpg" width="30%">
+  <img src="screenshots/particles.jpg" width="30%">
+  <img src="screenshots/caret.jpg" width="30%">
+  <img src="screenshots/apps.jpg" width="30%">
+  <img src="screenshots/per-app.jpg" width="30%">
+  <img src="screenshots/diagnostics.jpg" width="30%">
+  <img src="screenshots/presets.jpg" width="30%">
+  <img src="screenshots/about.jpg" width="30%">
+</p>
+
 ## Requirements
 - Android 9 or newer
 - Root with LSPosed (a version that supports the modern libxposed API)
